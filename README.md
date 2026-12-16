@@ -1,5 +1,7 @@
 # Counterparty Credit Risk & XVA Engine
 
+[![tests](https://github.com/hannielkouame/cva-engine/actions/workflows/tests.yml/badge.svg)](https://github.com/hannielkouame/cva-engine/actions/workflows/tests.yml)
+
 Exposure, CVA and the full XVA stack for a netted portfolio of interest-rate swaps under a
 **Hull-White** model. C++17 exposure engine with a Python interface (pybind11), validation against
 closed-form benchmarks, 51 automated tests, and an **interactive app**.

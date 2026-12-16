@@ -1,0 +1,20 @@
+name: tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install and build the C++ engine
+        run: |
+          pip install numpy scipy pandas pybind11 pytest setuptools
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python setup.py build_ext --inplace
+      - name: Run tests
+        run: pytest -q tests
