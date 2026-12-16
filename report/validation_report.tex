@@ -1,0 +1,474 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{xcolor}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black}
+\newtheorem{proposition}{Proposition}
+\setlength{\parskip}{0.5em}
+\setlength{\parindent}{0pt}
+\newcommand{\E}{\mathbb{E}}
+
+\title{Counterparty Credit Risk and XVA for an Interest-Rate Swap Portfolio\\
+under Hull--White\\[0.4em]
+\large Model Validation Report (v1.0)}
+\author{Hanniel Kouam\'e}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\section*{Summary}
+This report validates an engine (C++ with a Python interface) that simulates interest rates,
+values a netted portfolio of swaps on every path and future date, and turns the resulting
+exposure into credit, funding and capital valuation adjustments (XVA). Main findings:
+\begin{itemize}
+  \item The exact Hull--White simulation reprices today's curve from 1 to 30 years within
+        Monte Carlo noise (largest $|z| = 0.14$); an independent Euler scheme agrees ($z = 1.0$).
+  \item The discounted expected positive value of a swap equals a payer swaption
+        (Proposition~1). Simulated exposures match Jamshidian's closed form within 0.35\% at every
+        date and strike, and single-swap CVA matches a semi-analytic swaption strip within 0.11\%.
+  \item The C++ engine reproduces the Python reference to $10^{-8}$ dollars. It is only
+        $1.9\times$ faster than vectorised NumPy; its benefit is constant memory per path.
+  \item For a five-swap netting set facing a BBB-type counterparty, netting removes 79\% of
+        exposure. CVA is \$22.9k; a 15-year receiver swap has \$37k of stand-alone CVA but
+        \emph{reduces} portfolio CVA by \$30k.
+  \item A zero-threshold two-way CSA cuts CVA by 89\%. The residual exposure scales with the
+        square root of the margin period of risk (20 vs 10 days: ratio 1.42).
+  \item Wrong-way dependence that keeps the CDS curve exactly repriced doubles the CVA of a
+        payer swap ($\beta = 50$: $+105\%$).
+  \item A neural network learning future values from simulated cash flows matches the
+        Longstaff--Schwartz regression (both $-1.0\%$ CVA error) but does not beat it in this
+        one-factor model.
+  \item A hedge of five swaps, one swaption and two CDS neutralises all eight CVA Greeks and
+        removes 90--99\% of P\&L under large single-factor shocks, but only 76\% when rates,
+        volatility and credit move together (cross-gamma).
+  \item In the full XVA stack KVA (\$46.9k) is twice the CVA. SA-CCR gives $12.6\times$ the
+        internal-model exposure at default. Pricing a new 10-year swap for this client costs
+        13.3~bp on the fixed rate, against 15.3~bp for a new client.
+\end{itemize}
+
+\section{Purpose and scope}
+\textbf{Purpose.} Assess whether the engine produces exposures, CVA and related adjustments that
+are accurate enough to price and hedge counterparty risk on a book of interest-rate swaps, and
+identify where its assumptions break.
+
+\textbf{In scope.} Single-currency fixed-for-floating swaps (spot and forward starting); one-factor
+Hull--White rates; netting; CDS-implied default probabilities; two-way CSA with threshold, minimum
+transfer amount (MTA) and margin period of risk (MPoR); parametric wrong-way risk; DVA, FVA, KVA;
+SA-CCR and reduced BA-CVA capital; CVA sensitivities and hedging.
+
+\textbf{Out of scope (future work).} Multi-factor or multi-curve rates, options and exotics in the
+book, initial margin (MVA), first-to-default effects in bilateral CVA, calibration to market
+swaption volatilities.
+
+\textbf{Base data.} The yield curve is a Nelson--Siegel--Svensson curve with realistic levels
+(3.7\% short end, 4.5\% ten-year par swap rate), not a market snapshot. Hull--White parameters are
+typical values, $a = 3\%$ and $\sigma = 100$~bp, not calibrated. The counterparty's CDS curve is
+80/110/140/155/170/180~bp at 1/3/5/7/10/15 years with 40\% recovery. The bank's own CDS is 60~bp.
+
+The netting set has five swaps facing one counterparty, with fixed rates set relative to today's par rates:
+\begin{center}
+\begin{tabular}{lrrl}
+\toprule
+Trade & Notional & Fixed rate & Bank side \\
+\midrule
+10Y & \$10M & 4.508\% (par) & pays fixed \\
+5Y & \$15M & 4.214\% (par) & receives fixed \\
+7Y & \$8M & 4.618\% (par + 25 bp) & pays fixed \\
+3Y-into-7Y forward & \$5M & 4.783\% (forward par) & pays fixed \\
+15Y & \$6M & 4.517\% (par $-$ 10 bp) & receives fixed \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Models and methodology}
+\subsection{Interest rates}
+Under the risk-neutral measure the short rate follows
+$dr_t = (\theta(t) - a r_t)\,dt + \sigma\, dW_t$, with $\theta$ chosen so that today's curve
+$P^M(0,T)$ is matched exactly. We use the shifted form $r_t = x_t + \alpha(t)$ with
+$dx_t = -a x_t\,dt + \sigma\,dW_t$, $x_0 = 0$, and
+$\alpha(t) = f^M(0,t) + \frac{\sigma^2}{2a^2}(1-e^{-at})^2$.
+The state $x_t$ and its integral $I_t = \int_0^t x_s\,ds$ are jointly Gaussian, so they are
+simulated \emph{exactly} on any grid. Each step draws two correlated normals with variances
+\[
+\mathrm{Var}(x) = \tfrac{\sigma^2}{2a}(1-e^{-2a\Delta}),\quad
+\mathrm{Var}(I) = \tfrac{\sigma^2}{a^2}\Big(\Delta - \tfrac{2(1-e^{-a\Delta})}{a} + \tfrac{1-e^{-2a\Delta}}{2a}\Big),\quad
+\mathrm{Cov} = \tfrac{\sigma^2}{2a^2}(1-e^{-a\Delta})^2 .
+\]
+The path discount factor is $D(0,t) = P^M(0,t)\exp(-\tfrac12 V(0,t) - I_t)$, and zero-coupon bonds
+have the closed form
+\[
+P(t,T) = \frac{P^M(0,T)}{P^M(0,t)}\exp\!\Big(\tfrac12\big[V(t,T) - V(0,T) + V(0,t)\big] - B(t,T)x_t\Big),
+\]
+with $B(t,T) = (1-e^{-a(T-t)})/a$ and $V(t,T)$ the conditional variance of $\int_t^T x_s\,ds$.
+
+\subsection{Swap valuation and exposure}
+Swaps are single-curve: fixed leg semi-annual, floating leg quarterly, each floating coupon
+fixed at the start of its period. On a path at time $t$ the floating leg is worth
+$P(t,t_i)(1+\tau L_i) - P(t,T_n)$, where $L_i$ was fixed at the last reset; at a reset date it is
+$1 - P(t,T_n)$. Values are taken after cash flows paid at $t$. With $V_t$ the netted value,
+\[
+\mathrm{EE}(t) = \E[V_t^+],\quad \mathrm{ENE}(t) = \E[V_t^-],\quad
+\mathrm{PFE}_{95}(t) = q_{0.95}(V_t)^+,\quad \mathrm{dEE}(t) = \E[D(0,t)V_t^+].
+\]
+EPE is the time average of EE. Basel Effective EPE averages the running maximum of EE over one year.
+
+\begin{proposition}
+For a payer swap with remaining fixed dates after $t$,
+$\mathrm{dEE}(t) = \E[D(0,t)\,V_t^+]$ is the price today of a payer swaption expiring at $t$ on
+the remaining swap.
+\end{proposition}
+\emph{Proof.} At a reset date $V_t$ is the value of the remaining swap, and the swaption pays
+$V_t^+$ at $t$. Discounting with $D(0,t)$ gives its risk-neutral price. \qed
+
+Under Hull--White this swaption has a closed form (Jamshidian: a sum of zero-coupon bond puts),
+which gives an exact benchmark for the exposure engine.
+
+\subsection{Default probabilities and CVA}
+A piecewise-constant hazard rate is bootstrapped so that every CDS quote reprices to par
+(quarterly premium, accrual on default, protection on a fine sub-grid). Assuming exposure and
+default are independent,
+\[
+\mathrm{CVA} = (1-R)\sum_i \tfrac12\big[\mathrm{dEE}(t_{i-1}) + \mathrm{dEE}(t_i)\big]\big[S(t_{i-1}) - S(t_i)\big],
+\]
+and DVA is the same formula applied to $-\mathrm{dENE}$ with the bank's own survival curve.
+Bilateral CVA is CVA $-$ DVA; first-to-default is ignored.
+
+\subsection{Collateral}
+Collateral held at $t$ is called on the value one MPoR earlier:
+$C_t = (V_{t-\delta} - H)^+ - (-V_{t-\delta} - H)^+$, with calls below the MTA not made.
+Exposure is $(V_t - C_t)^+$. In this classical model both parties keep paying trade cash flows during
+the MPoR while collateral reflects the pre-payment value, so exposure spikes on payment dates.
+Collateralised exposure is therefore read one month after each payment date (Section~5.3).
+
+\subsection{Wrong-way risk}
+On each path, the hazard over step $k$ is $\lambda_k = m_k\,h_k\,e^{\beta x_{t_{k-1}}}$. Here $h_k$ is
+the CDS-implied hazard, and $m_k$ is solved step by step so that the \emph{average} path survival
+reprices the CDS curve. $\beta = 25$ means a 100~bp rise in rates multiplies the hazard by
+$e^{0.25} = 1.28$. CVA becomes $(1-R)\,\E\big[\sum_k \overline{D V^+}_k\,(S_{k-1} - S_k)\big]$ on each path.
+
+\subsection{Learning future values}
+For products without closed forms, future values are regressed from realised discounted future cash flows
+$Y_t = \sum_{T_j > t} D(t,T_j)\,CF_j$. These satisfy $\E[Y_t \mid x_t] = V_t$, so the labels
+are noisy but unbiased. Two regressors are compared:
+\begin{itemize}
+  \item polynomial least squares in $x_t$, fitted separately at each date (Longstaff--Schwartz);
+  \item one neural network for all dates, with a learned 16-dimensional embedding of the date
+        concatenated with $x_t$ and passed through a 2-layer, 64-unit SiLU network.
+\end{itemize}
+
+\subsection{Funding and capital}
+FCA and FBA charge a 50~bp funding spread on dEE and dENE, weighted by both parties' survival.
+SA-CCR follows CRE52 for the interest-rate class: supervisory duration, maturity buckets
+($<1$, 1--5, $>5$ years) with the prescribed correlations, a 0.5\% supervisory factor, the PFE
+multiplier and $\alpha = 1.4$. CVA capital uses reduced BA-CVA with a 3\% risk weight and discount
+scalar 0.65. KVA is a 10\% cost of capital on the expected capital path. That path uses CCR capital
+(8\% $\times$ 75\% risk weight $\times$ EAD) plus CVA capital, where the projected EAD is
+$1.4\,(\mathrm{EE}(t) + \text{add-on of the trades alive at } t)$.
+
+\section{Benchmarking}
+\begin{center}\small
+\begin{tabular}{lll}
+\toprule
+Quantity & Benchmark & Result \\
+\midrule
+Discount factors 1--30Y & Initial curve & $|z| \le 0.14$, error $< 1$~bp of price \\
+Bond formula & $\E[D(0,t)P(t,T)] = P(0,T)$ & $|z| \le 0.31$ \\
+Short-rate distribution & Analytic mean and variance & stdev 2.742\% vs 2.748\% at 10Y \\
+Simulation scheme & Independent Euler, daily steps & $z = 1.02$ \\
+Swap value today & Closed form & identical to the cent \\
+Swap martingale & $\E[DV_t] + $ paid flows $= V_0$ & $|z| \le 0.60$ \\
+Positive exposure & Jamshidian swaption & $< 0.35\%$ at 5 dates; $|z| \le 1.24$ over 7 strikes \\
+C++ engine & Python reference, same normals & max difference $1.7\times10^{-8}$ \$ \\
+Single-swap CVA & Swaption strip & 0.11\% \\
+CDS bootstrap & Quotes & exact ($< 10^{-9}$) \\
+Wrong-way calibration & CDS curve for every $\beta$ & error $< 10^{-11}$ \\
+Regression labels & Exact value & unbiased (max $|z| = 0.91$) \\
+\bottomrule
+\end{tabular}
+\end{center}
+51 automated tests cover these checks (\texttt{pytest tests}).
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.49\textwidth]{../figures/d1_rate_fan.png}
+\includegraphics[width=0.49\textwidth]{../figures/d2_swaption_check.png}
+\caption{Left: simulated short rate (5--95\% band, sample paths). Right: 5Y-into-5Y payer swaption,
+Monte Carlo vs Jamshidian across strikes.}
+\end{figure}
+
+\section{Results}
+\subsection{Exposure of the netting set}
+With 200,000 paths, peak EE is \$336k and peak PFE$_{95}$ is \$1.31M, both at five years. Lifetime
+EPE is \$122k and Basel Effective EPE is \$18.5k. The profile has two humps. Up to seven years the
+book behaves like a payer: the correlation between its value and rates is $+0.87$ at five years. After
+the 10-year trades mature, only the 15-year receiver remains. Netting reduces time-averaged EE by 79\%.
+
+Because PFE$_{95}$ is a quantile, it can sit \emph{below} EE when the book is in the money on fewer
+than 5\% of paths, as happens around year 7.5. An early test that assumed PFE $\ge$ EE everywhere
+failed for this reason and was corrected.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.49\textwidth]{../figures/d3_exposure_profile.png}
+\includegraphics[width=0.49\textwidth]{../figures/d3_netting.png}
+\caption{Netted exposure profile (left) and netting benefit (right).}
+\end{figure}
+
+\subsection{CVA, DVA and incremental CVA}
+\begin{center}
+\begin{tabular}{lr}
+\toprule
+Risk-free value & $-\$185{,}330$ \\
+CVA & \$22{,}862 \\
+DVA (own CDS 60 bp) & \$13{,}249 \\
+Bilateral CVA & \$9{,}614 \\
+CS01 (all quotes +1 bp) & \$96 \\
+\bottomrule
+\end{tabular}
+\end{center}
+The credit-triangle shortcut $\lambda \approx s/(1-R)$ understates the bootstrapped 3--5-year hazard
+by 27\% because the CDS curve is upward sloping.
+
+Incremental CVA (200,000 paths, common random numbers) shows why CVA must be priced at netting-set level:
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+Trade & Stand-alone CVA & Incremental CVA \\
+\midrule
+10Y payer & \$36{,}920 & $+\$4{,}209$ \\
+5Y receiver & \$9{,}620 & $-\$8{,}819$ \\
+7Y payer +25 bp & \$10{,}112 & $+\$7{,}948$ \\
+3Y-into-7Y payer & \$15{,}124 & $+\$8{,}468$ \\
+15Y receiver $-$10 bp & \$37{,}051 & $-\$30{,}008$ \\
+\midrule
+Sum / portfolio & \$108{,}826 & portfolio \$22{,}745 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Collateral}
+\begin{center}
+\begin{tabular}{lrrr}
+\toprule
+CSA terms & CVA & vs no CSA & peak EE \\
+\midrule
+No CSA & \$23{,}142 & -- & \$343{,}514 \\
+Threshold \$1M, MTA \$100k, MPoR 10d & \$22{,}079 & $-5\%$ & \$303{,}579 \\
+Threshold 0, MTA \$100k, MPoR 10d & \$3{,}047 & $-87\%$ & \$35{,}772 \\
+Threshold 0, MTA 0, MPoR 10d & \$2{,}647 & $-89\%$ & \$28{,}641 \\
+Threshold 0, MTA 0, MPoR 20d & \$3{,}736 & $-84\%$ & \$40{,}768 \\
+\bottomrule
+\end{tabular}
+\end{center}
+A \$1M threshold barely helps because exposure rarely exceeds it. Doubling the MPoR raises peak EE
+by $1.42 \approx \sqrt2$, as expected for a diffusive portfolio.
+
+\textbf{Finding: cash-flow spikes.} Read on the payment dates themselves, the same zero-threshold CSA
+gives CVA \$8{,}115 and peak EE \$189{,}068, three times higher. The spikes are an artefact of
+the classical collateral model. Refined models (Andersen--Pykhtin--Sokol) specify which flows each
+party pays during the MPoR, and should be used before relying on collateralised CVA near payment dates.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.49\textwidth]{../figures/d4_collateral.png}
+\includegraphics[width=0.49\textwidth]{../figures/d4_incremental.png}
+\caption{Collateralised EE (left) and stand-alone vs incremental CVA (right).}
+\end{figure}
+
+\subsection{Wrong-way risk}
+\begin{center}
+\begin{tabular}{lrrrr}
+\toprule
+$\beta$ & $-50$ & 0 & $+50$ & $+100$ \\
+\midrule
+Hazard multiplier for +100 bp & 0.61 & 1.00 & 1.65 & 2.72 \\
+Single 10Y payer swap CVA & \$12{,}181 & \$36{,}952 & \$75{,}858 & \$104{,}661 \\
+Five-swap portfolio CVA & \$25{,}991 & \$22{,}773 & \$34{,}358 & \$49{,}365 \\
+\bottomrule
+\end{tabular}
+\end{center}
+For the single payer swap, wrong-way dependence ($\beta>0$) doubles CVA and right-way dependence cuts it by
+two thirds, with the same market-implied default probabilities. The portfolio's CVA rises for \emph{both}
+signs because the book changes direction: before year 7.5 it behaves as a payer, after it as a receiver.
+Each sign of $\beta$ is therefore wrong-way on part of the book's life (Figure~\ref{fig:wwr}). A one-number
+wrong-way flag at counterparty level would miss this.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.9\textwidth]{../figures/d5_wwr.png}
+\caption{Wrong-way risk. Right panel: CVA split by period of the book's life.}\label{fig:wwr}
+\end{figure}
+
+\subsection{Learning future values with a neural network}
+Training uses 20,000 paths. Testing uses 50,000 new paths, compared against the exact value.
+\begin{center}
+\begin{tabular}{lrrrr}
+\toprule
+Method & Value RMSE & Max EE error & CVA error & Fit time \\
+\midrule
+Polynomial LSM, degree 2 & \$6{,}559 & \$4{,}703 & $-1.02\%$ & 0.1 s \\
+Polynomial LSM, degree 3 & \$6{,}334 & \$5{,}539 & $-1.01\%$ & 0.1 s \\
+Polynomial LSM, degree 5 & \$8{,}843 & \$5{,}879 & $-0.98\%$ & 0.2 s \\
+Neural network & \$7{,}134 & \$5{,}182 & $-1.01\%$ & 48 s \\
+\bottomrule
+\end{tabular}
+\end{center}
+The neural network matches LSM but does not beat it. Value RMSE versus training paths was
+\$28.5k / \$11.2k / \$6.3k (LSM) and \$28.6k / \$12.0k / \$7.9k (network) at 1k / 5k / 20k paths.
+A first network with time as a plain input had an RMSE of \$52.7k: it could not represent the
+coupon-date sawtooth in $t$. Replacing time with a learned date embedding fixed it. All methods
+share the same $-1\%$ CVA error, which comes from the finite training sample, not the regressor.
+\textbf{Conclusion:} in a one-factor model a cubic polynomial is enough. Networks become worthwhile
+when the state is high-dimensional (multi-factor, multi-currency), where polynomial bases grow too fast.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.49\textwidth]{../figures/d5_nn_fit.png}
+\includegraphics[width=0.49\textwidth]{../figures/d5_nn_exposure.png}
+\caption{Regression from noisy cash-flow labels (left) and resulting EE profiles (right).}
+\end{figure}
+
+\subsection{CVA Greeks and hedging}
+Greeks use central 1~bp bumps on 40,000 paths with common random numbers. Rates use key-rate hat bumps
+that sum to a parallel shift; credit bumps one CDS quote at a time and re-bootstraps.
+\begin{center}
+\begin{tabular}{lrrrrrr}
+\toprule
+Key rate & 1Y & 2Y & 5Y & 10Y & 15Y & Sum (parallel) \\
+\midrule
+CVA per +1 bp & $+0.9$ & $-8.6$ & $-149.9$ & $+552.6$ & $-352.3$ & $+42.8$ ($+42.7$) \\
+\bottomrule
+\end{tabular}
+\end{center}
+Total CS01 is \$96 per bp; vega is \$272 per bp of $\sigma$. Some CS01 buckets are negative
+(3Y: $-\$38$): raising one quote with its neighbours fixed lowers the hazard on the next piece of the
+bootstrap. Using \emph{different} random numbers for the bumped run gives a parallel delta of
+$-\$277$ instead of $+\$43$. Monte Carlo noise in CVA swamps a 1~bp effect, the same lesson as for
+bump Greeks of digital options.
+
+The hedge has eight instruments: payer swaps at 1/2/5/10/15Y, a 5Y-into-5Y payer swaption and
+5Y and 10Y CDS protection. It solves an $8\times8$ system so that hedge P\&L offsets the five key-rate
+deltas, vega, and CS01 in the 1--5Y and 7--15Y buckets. It is then tested under large shocks with
+full revaluation:
+\begin{center}
+\begin{tabular}{lrrr}
+\toprule
+Scenario & Unhedged P\&L & Hedged P\&L & Risk removed \\
+\midrule
+Rates +50 bp & $-\$3{,}145$ & $-\$76$ & 98\% \\
+Rates $-$50 bp & $+\$1{,}140$ & $+\$9$ & 99\% \\
+Bear steepener (5Y +10, 10--15Y +30 bp) & $-\$5{,}699$ & $-\$331$ & 94\% \\
+Rate vol 100 $\to$ 120 bp & $-\$5{,}492$ & $-\$48$ & 99\% \\
+Counterparty CDS $\times$ 1.5 & $-\$8{,}772$ & $-\$856$ & 90\% \\
+All together & $-\$21{,}049$ & $-\$5{,}144$ & 76\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+The single-factor shocks sum to \$17.4k of CVA, but the joint shock moves CVA by \$21.0k. A
+first-order hedge cannot capture the \$3.6k cross-effect between rates, volatility and credit. With a
+single 5Y CDS the credit shock was only 75\% hedged, because CS01 is concentrated at the long end;
+adding the 10Y CDS raised it to 90\%.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.9\textwidth]{../figures/d7_greeks.png}
+\includegraphics[width=0.62\textwidth]{../figures/d7_hedge.png}
+\caption{CVA Greeks (top) and hedge performance under large shocks (bottom).}
+\end{figure}
+
+\subsection{The XVA stack and regulatory capital}
+\begin{center}
+\begin{tabular}{lr}
+\toprule
+Risk-free value & $-\$185{,}330$ \\
+$-$ CVA & $-\$22{,}863$ \\
+$+$ DVA & $+\$13{,}232$ \\
+$-$ FCA (funding spread 50 bp) & $-\$5{,}631$ \\
+$+$ FBA & $+\$9{,}517$ \\
+$-$ KVA (cost of capital 10\%) & $-\$46{,}872$ \\
+\midrule
+All-in value & $-\$237{,}947$ \\
+\bottomrule
+\end{tabular}
+\qquad
+\begin{tabular}{lr}
+\toprule
+Capital at $t = 0$ & \\
+\midrule
+SA-CCR EAD, no CSA & \$329{,}800 \\
+SA-CCR EAD, CSA & \$272{,}415 \\
+Internal-model EAD & \$26{,}081 \\
+CCR capital & \$19{,}788 \\
+CVA capital (BA-CVA) & \$31{,}604 \\
+\bottomrule
+\end{tabular}
+\end{center}
+KVA is the largest adjustment, twice the CVA, which is typical for uncollateralised corporate trades.
+SA-CCR is $12.6\times$ the internal-model EAD: its add-on sees only notionals and maturities, while the
+internal model sees that the book starts out of the money and builds exposure slowly. A first version
+reported a \emph{higher} SA-CCR EAD with a CSA than without; the cause was variation margin entered as
+independent collateral (NICA) in the margined replacement cost, and it was corrected.
+
+\textbf{Pricing a new trade.} A new \$10M 10-year payer swap costs \$122.9k of CVA+FCA+KVA stand-alone
+(15.3~bp on the fixed rate), but \$107.1k incrementally for this client (13.3~bp). The bank can quote
+4.641\% instead of 4.661\% to an existing client.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.62\textwidth]{../figures/d7_xva.png}
+\caption{From risk-free value to all-in value.}
+\end{figure}
+
+\subsection{Performance}
+On one core, 100,000 paths $\times$ 61 dates $\times$ 5 swaps take 1.1~s in C++ and 2.1~s in
+vectorised NumPy. Exact simulation of 100,000 paths on a 30-year quarterly grid takes 0.5~s; an Euler
+scheme with daily steps takes 1.7~s for half the paths and has discretisation bias. The interactive
+app (Streamlit) runs the full pipeline with 10,000 paths in under one second with either engine, and
+both engines give identical CVA.
+
+\section{Limitations}
+\begin{itemize}
+  \item \textbf{Rates model.} One factor: all maturities move together, so curve twists and
+        decorrelation between tenors are not captured. Gaussian rates go negative (about 5\% of paths
+        at long horizons). Parameters are not calibrated to swaption volatilities.
+  \item \textbf{Data.} The curve and CDS quotes are realistic but synthetic. A production run needs
+        a market curve (SOFR/CORRA) and quoted CDS or a proxy-spread methodology for illiquid names.
+  \item \textbf{Single curve.} Discounting and projection share one curve; there is no OIS/IBOR basis
+        and no multi-currency netting.
+  \item \textbf{Collateral.} The classical model produces cash-flow spikes; there is no initial margin
+        (MVA) and no collateral in a different currency.
+  \item \textbf{Wrong-way risk.} A parametric link between hazard and the rate factor; $\beta$ is not
+        estimated from data.
+  \item \textbf{Bilateral CVA.} Defaults are independent and first-to-default is ignored, so CVA and DVA
+        can double count.
+  \item \textbf{KVA.} The projected capital uses EE in place of the replacement cost and a constant
+        risk weight; it is an estimate, not a full capital simulation.
+  \item \textbf{Hedging.} Greeks are first order; cross-gamma left 24\% of the joint-shock P\&L
+        unhedged.
+\end{itemize}
+
+\section{Conclusion}
+The engine is validated for single-currency swap books under a one-factor model. Every component
+matches an independent benchmark, and the swaption identity (Proposition~1) gives an exact check on
+exposures. The results support four practical points:
+\begin{itemize}
+  \item price CVA at netting-set level, because a trade's incremental CVA can be negative;
+  \item collateral removes most CVA, but the margin period of risk sets the floor;
+  \item wrong-way risk must be assessed over the life of the book, not with a single flag;
+  \item for an uncollateralised client the cost of capital, not CVA, dominates XVA.
+\end{itemize}
+Machine-learning regression is not needed in this one-factor setting and should be revisited with a
+multi-factor model. The main extensions are a two-factor (G2++) model calibrated to swaptions, a market
+curve, and a refined collateral model.
+
+\appendix
+\section{Reproducing the results}
+\begin{verbatim}
+pip install -r requirements.txt pybind11 matplotlib torch pytest
+python setup.py build_ext --inplace     # C++ engine (optional for the app)
+python day1_hull_white.py   ...   python day7_desk.py
+pytest tests                            # 51 tests
+streamlit run app.py                    # interactive app
+\end{verbatim}
+Each script writes its numbers to \texttt{results/} and its figures to \texttt{figures/}.
+
+\end{document}

@@ -1,0 +1,12 @@
+build/
+__pycache__/
+*.pyd
+*.so
+*.aux
+*.log
+*.out
+*.fls
+*.fdb_latexmk
+*.zip
+.pytest_cache/
+results/*.npz

@@ -1,0 +1,19 @@
+{
+  "K1_max_reprice_err_bp": 4.4429737666717983e-10,
+  "K2_cva_mc": 36867.85494559177,
+  "K2_cva_analytic": 36909.87678402651,
+  "CVA": 22862.26265713438,
+  "DVA": 13248.522382278878,
+  "BCVA": 9613.740274855501,
+  "CS01": 96.29446656503205,
+  "cva_standalone_sum": 108826.4932337357,
+  "cva_portfolio": 22744.869811893415,
+  "collateral": {
+    "No CSA": 23141.950061434098,
+    "Threshold $1M, MTA $100k, MPoR 10d": 22078.543009441466,
+    "Threshold $0, MTA $100k, MPoR 10d": 3046.7043645246545,
+    "Threshold $0, MTA $0, MPoR 10d": 2647.1458675981453,
+    "Threshold $0, MTA $0, MPoR 20d": 3736.424704061516
+  },
+  "cva_zero_threshold_on_payment_dates": 8115.375034158133
+}
