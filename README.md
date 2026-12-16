@@ -4,7 +4,7 @@ Exposure, CVA and the full XVA stack for a netted portfolio of interest-rate swa
 **Hull-White** model. C++17 exposure engine with a Python interface (pybind11), validation against
 closed-form benchmarks, 51 automated tests, and an **interactive app**.
 
-🖥️ **Try it:** [interactive app](APP_URL) — edit the trades, change the counterparty's CDS spread,
+🖥️ **Try it:** [interactive app](https://hanniel-cva-engine.streamlit.app) — edit the trades, change the counterparty's CDS spread,
 turn collateral on, add wrong-way risk, and watch exposure and CVA update.
 📄 **Full write-up:** [`report/validation_report.pdf`](report/validation_report.pdf) (11 pages)
 
