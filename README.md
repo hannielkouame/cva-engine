@@ -39,7 +39,7 @@ Five swaps facing one BBB-type counterparty (CDS 80–180 bp, recovery 40%):
   one-factor model. Networks pay off when the state is high-dimensional.
 - **CVA Greeks need common random numbers.** With fresh random numbers the 1 bp rate delta comes
   out as −$277 instead of +$43 (wrong sign) — the same lesson as bump Greeks in my
-  [Malliavin project](https://github.com/hanniiiiiie/malliavin-greeks).
+  [Malliavin project](https://github.com/hannielkouame/malliavin-greeks).
 - **Pricing a new trade.** A new 10Y swap costs 15.3 bp of XVA for a new client but 13.3 bp for this
   one, thanks to netting with the existing book.
 

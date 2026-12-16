@@ -16,7 +16,7 @@ from app_engine import Inputs, run, incremental_cva, HAVE_CPP
 st.set_page_config(page_title="CVA Engine | Hanniel Kouamé", page_icon="📉", layout="wide")
 
 RED, BLUE, GREEN, GREY, ORANGE = "#D62839", "#1F6FB2", "#2E9E5B", "#8C8C8C", "#E8871E"
-GITHUB = "https://github.com/hanniiiiiie/cva-engine"
+GITHUB = "https://github.com/hannielkouame/cva-engine"
 
 st.markdown("""
 <style>
